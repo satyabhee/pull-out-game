@@ -1,58 +1,49 @@
-# book-replay
+# pull-out-game
 
-Rebuild Hyperliquid's order book from its public transaction log, rerun real history under other ordering rules, and prove every engine version produces identical state, block by block.
+**How much is Hyperliquid’s “cancels first” rule worth?**
 
-Two pillars:
+Most financial exchanges process trades on a first-come, first-served basis. Hyperliquid—a major crypto exchange—uses a different rule: inside each batch of transactions, **cancellations always run before new orders**, even if the new order was sent first.
 
-- **Matching**: a price-time priority book (GTC / IOC / ALO, self-trade prevention) replayed against real `replica_cmds` and checked against real fills.
-- **State**: a canonical byte encoding and per-block hash chain, so two runs, a restart from snapshot, and the C++ engine all produce the same hashes.
+This project rebuilds Hyperliquid’s trading system from live public data and replays real market history with and without that rule to measure what it is actually worth.
 
-Specs come first and live in [`specs/`](specs/). Code is written from them.
+---
 
-## Fetch
+## Why This Rule Matters
 
-```bash
-make install
-uv run python -m data.fetch      # replica_cmds + fills for a small window (requester-pays S3)
-uv run python -m data.parse
-```
+When a price suddenly moves, a race breaks out:
+* A **seller** who posted an old price rushes to **cancel** it before losing money.
+* A **buyer** rushes to **grab** that outdated price before it disappears.
 
-## Replay
+If both messages arrive in the same batch, normal exchanges let whoever clicked first win. On Hyperliquid, the seller’s cancel automatically jumps the line—saving the seller from a bad trade, while the buyer misses out or trades against the next seller in line instead.
 
-```bash
-uv run python -m engine_py.replay   # fills + one state hash per block
-make test
-```
+---
 
-## Reproduce figures
+## How We Measured It
 
-```bash
-uv run python -m analysis.validate_replay
-uv run python -m analysis.counterfactual
-uv run python -m analysis.regression
-uv run python -m analysis.figures
-```
+1. **Recorded live markets:** Because full historical order data isn’t freely available, we continuously recorded real-time Bitcoin and Ethereum trading activity on Hyperliquid.
+2. **Rebuilt the exchange:** We built a simulation of Hyperliquid’s matching rules and checked it against real trades, reaching **~91% of the maximum accuracy possible** from public data.
+3. **Replayed history twice:** We ran the exact same market activity under Hyperliquid’s real “cancels first” rule and again under a normal “first-come, first-served” order, then measured how prices moved over the next 10 seconds to see who gained and who lost.
 
-## Layout
+---
 
-| Path | What it holds |
-|---|---|
-| `specs/` | Data contract, book, matching, ordering, invariants, replication, state encoding, determinism, upgrades, experiment, C++ action format and layout |
-| `data/` | S3 fetch, block parsing, binary action file for C++ |
-| `engine_py/` | Python reference engine: book, matching, ordering, replay, state hash, snapshots, versions |
-| `engine_cpp/` | Flat-memory C++ engine with hash parity to Python |
-| `tests/` | Unit, property-based, snapshot, determinism and differential tests |
-| `analysis/` | Replay validation, counterfactual experiment, regression, figures |
-| `bench/` | Latency harness and tuning log |
-| `report/` | IE 498 report outline |
+## What Was Found
 
-## Gates
+* **The rule is real and visible in the data:** Turning off “cancels first” makes our simulation match real exchange trades noticeably worse—by 3.6 percentage points overall, and 6–8 points on the specific batches where orders changed places.
+* **Worth about $0.10 to $0.17 per batch:** To the traders who cancel, that protection averages roughly 10 to 17 cents per block (a fraction of a second of trading)—on the order of **$100,000 to $200,000 per day** if our sample reflects typical activity.
+* **Almost all of the value happens during sudden price swings:** Across nearly 2,300 tested windows, **71% of the total value came from just 10 short bursts** of fast market movement, not quiet trading.
+* **Who pays for it:** Buyers who miss out on stale prices, and the next sellers in line who absorb those trades instead.
 
-| Gate | Pass condition |
-|---|---|
-| G0 Data works | Link fills to orders and tell rejected from accepted orders in one hour of data; the Python engine replays one real block. |
-| G1 Replay matches | Fills for orders placed inside the window match the chain at a stated rate. |
-| G2 Deterministic | Identical per-block hashes across two runs, different hash seeds, and a restart from snapshot. |
-| G3 Report bar met | Counterfactual results across policies, written into the 6-section report. |
-| M1 C++ hash parity | C++ replays the action file with per-block hashes identical to Python, no allocation after startup. |
-| M2 Order-ID map | Handle table replaced by an open-addressing map, every hash unchanged. |
+---
+
+## Limitations
+
+* **Short time window:** Results come from a few days of live recorded data; daily estimates assume those days are typical.
+* **Estimated send times:** Exact click times aren't published on-chain, so original arrival order is estimated from transaction timestamps.
+
+---
+
+## Exploring This Repo
+
+* **Interactive visual walkthrough:** Open [`viz/index.html`](viz/index.html) in a browser to see how the ordering race works step by step.
+* **Full research write-ups:** Detailed methodology and numbers live in [`docs/`](docs/).
+* **Code:** The simulation engine is implemented in Python ([`engine_py/`](engine_py/)) with a faster Rust mirror ([`replay_core/`](replay_core/)).
